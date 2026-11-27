@@ -10,6 +10,59 @@ describe('sqlite', () => {
     return parser.sqlify(ast, opt);
   }
 
+  it('should support empty aggregate windows without PARTITION BY', () => {
+    for (const fn of ['SUM(b)', 'AVG(b)', 'MIN(b)', 'MAX(b)', 'COUNT(*)']) {
+      const sql = `SELECT ${fn} OVER () FROM t`
+      const expected = fn === 'COUNT(*)' ? fn : fn.replace('b', '"b"')
+      expect(getParsedSql(sql)).to.equal(`SELECT ${expected} OVER () FROM "t"`)
+    }
+  })
+
+  it('should support empty function windows without PARTITION BY', () => {
+    for (const fn of ['ROW_NUMBER()', 'RANK()', 'DENSE_RANK()', 'LAG(b)', 'LEAD(b)']) {
+      const sql = `SELECT ${fn} OVER () FROM t`
+      expect(getParsedSql(sql)).to.equal(`SELECT ${fn.replace('b', '"b"')} OVER () FROM "t"`)
+    }
+  })
+
+  it('should support aggregate windows with only ORDER BY', () => {
+    const sql = 'SELECT SUM(b) OVER (ORDER BY d DESC, a ASC) FROM t'
+    expect(getParsedSql(sql)).to.equal('SELECT SUM("b") OVER (ORDER BY "d" DESC, "a" ASC) FROM "t"')
+    const over = parser.astify(sql, DEFAULT_OPT).columns[0].expr.over
+    expect(over.type).to.equal('window')
+    expect(over.as_window_specification.window_specification.orderby).to.have.length(2)
+  })
+
+  it('should support function windows with only ORDER BY', () => {
+    const sql = 'SELECT ROW_NUMBER() OVER (ORDER BY d) AS n, LAG(b) OVER (ORDER BY a) FROM t'
+    expect(getParsedSql(sql)).to.equal('SELECT ROW_NUMBER() OVER (ORDER BY "d" ASC) AS "n", LAG("b") OVER (ORDER BY "a" ASC) FROM "t"')
+  })
+
+  it('should support empty windows on a nested aggregate', () => {
+    const sql = 'SELECT a, COUNT(*) AS n, SUM(COUNT(*)) OVER () AS total FROM t GROUP BY a'
+    expect(getParsedSql(sql)).to.equal('SELECT "a", COUNT(*) AS "n", SUM(COUNT(*)) OVER () AS "total" FROM "t" GROUP BY "a"')
+  })
+
+  it('should preserve the existing partitioned window AST', () => {
+    const sql = 'SELECT SUM(b) OVER (PARTITION BY a ORDER BY d) FROM t'
+    const over = parser.astify(sql, DEFAULT_OPT).columns[0].expr.over
+    expect(over).to.have.keys('partitionby', 'orderby')
+    expect(over.partitionby[0].expr.column).to.equal('a')
+    expect(getParsedSql(sql)).to.equal('SELECT SUM("b") OVER (PARTITION BY "a" ORDER BY "d" ASC) FROM "t"')
+    expect(getParsedSql('SELECT SUM(b) FROM t')).to.equal('SELECT SUM("b") FROM "t"')
+  })
+
+  it('should support comments and whitespace in unpartitioned windows', () => {
+    expect(getParsedSql('SELECT SUM(b) OVER ( /* total */ ) FROM t')).to.equal('SELECT SUM("b") OVER () FROM "t"')
+    expect(getParsedSql('SELECT SUM(b) OVER (\n ORDER BY d\n) FROM t')).to.equal('SELECT SUM("b") OVER (ORDER BY "d" ASC) FROM "t"')
+  })
+
+  it('should reject incomplete or out-of-order window clauses', () => {
+    for (const window of ['PARTITION BY', 'ORDER BY', 'ORDER BY d PARTITION BY a', 'ORDER BY d ORDER BY a']) {
+      expect(() => parser.astify(`SELECT SUM(b) OVER (${window}) FROM t`, DEFAULT_OPT)).to.throw()
+    }
+  })
+
   it('should support analyze', () => {
     const sql = 'analyze schemaName.tableName'
     expect(getParsedSql(sql)).to.be.equal('ANALYZE "schemaName"."tableName"')

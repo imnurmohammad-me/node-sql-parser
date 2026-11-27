@@ -2216,6 +2216,15 @@ over_partition
       orderby: l
     }
   }
+  / KW_OVER __ LPAREN __ l:order_by_clause? __ RPAREN {
+    return {
+      type: 'window',
+      as_window_specification: {
+        window_specification: { orderby: l },
+        parentheses: true
+      }
+    }
+  }
   / on_update_current_timestamp
 aggr_fun_count
   = name:(KW_COUNT / KW_GROUP_CONCAT) __ LPAREN __ arg:count_arg __ RPAREN __ bc:over_partition? {
